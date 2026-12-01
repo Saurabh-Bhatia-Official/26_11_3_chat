@@ -149,4 +149,20 @@ public class DataSourceConfigTest {
 
         assertThrows(IllegalStateException.class, config::resolveConfig);
     }
+
+    @Test
+    @DisplayName("10. Neon JDBC URL with query-param credentials preserves user and password over fallback defaults")
+    void testNeonJdbcUrlWithQueryCredentials() {
+        DataSourceConfig config = new DataSourceConfig();
+        ReflectionTestUtils.setField(config, "dbUrl",
+                "jdbc:postgresql://ep-morning-hall-a7zmmwgk-pooler.ap-southeast-2.aws.neon.tech:5432/neondb?user=neondb_owner&password=neon_query_pass&sslmode=require");
+        ReflectionTestUtils.setField(config, "dbUser", "postgres.vtxwvilrvtiklqmnbenh");
+        ReflectionTestUtils.setField(config, "dbPassword", "fallback_pw");
+
+        DataSourceConfig.ResolvedDataSourceConfig resolved = config.resolveConfig();
+
+        assertEquals("neondb_owner", resolved.username);
+        assertEquals("neon_query_pass", resolved.password);
+        assertTrue(resolved.jdbcUrl.contains("ep-morning-hall-a7zmmwgk-pooler.ap-southeast-2.aws.neon.tech:5432/neondb"));
+    }
 }

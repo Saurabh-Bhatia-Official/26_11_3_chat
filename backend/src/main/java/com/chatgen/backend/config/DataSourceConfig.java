@@ -117,6 +117,18 @@ public class DataSourceConfig {
             }
         }
 
+        // 3b. Respect user/password query parameters in JDBC URLs so fallback defaults do not overwrite them
+        if (finalJdbcUrl.startsWith("jdbc:postgresql://") && finalJdbcUrl.contains("?")) {
+            String queryUser = extractQueryParam(finalJdbcUrl, "user");
+            String queryPassword = extractQueryParam(finalJdbcUrl, "password");
+            if (!isBlank(queryUser)) {
+                finalUser = queryUser;
+            }
+            if (queryPassword != null) {
+                finalPassword = queryPassword;
+            }
+        }
+
         String host = extractHost(finalJdbcUrl);
 
         // 4. Supabase-specific IPv4 pooler handling (strictly scoped to Supabase hosts only)
@@ -178,12 +190,12 @@ public class DataSourceConfig {
         }
         config.setDriverClassName(!isBlank(driverClassName) ? driverClassName : "org.postgresql.Driver");
 
-        // Hikari pool tuning suitable for Neon, Supabase, and local PostgreSQL
+        // Hikari pool tuning suitable for Neon (including cold-start wakeups), Supabase, and local PostgreSQL
         config.setMaximumPoolSize(15);
         config.setMinimumIdle(3);
         config.setIdleTimeout(300000);
         config.setMaxLifetime(1200000);
-        config.setConnectionTimeout(20000);
+        config.setConnectionTimeout(30000);
 
         String host = extractHost(resolved.jdbcUrl);
         String provider = detectProviderLabel(host);
@@ -355,6 +367,24 @@ public class DataSourceConfig {
             return "Local PostgreSQL";
         }
         return "PostgreSQL";
+    }
+
+    private static String extractQueryParam(String jdbcUrl, String key) {
+        int qIdx = jdbcUrl.indexOf('?');
+        if (qIdx < 0 || qIdx == jdbcUrl.length() - 1) {
+            return null;
+        }
+        String query = jdbcUrl.substring(qIdx + 1);
+        for (String pair : query.split("&")) {
+            int eqIdx = pair.indexOf('=');
+            if (eqIdx > 0) {
+                String paramName = pair.substring(0, eqIdx);
+                if (key.equalsIgnoreCase(paramName)) {
+                    return pair.substring(eqIdx + 1);
+                }
+            }
+        }
+        return null;
     }
 
     private static String sanitizeJdbcUrl(String jdbcUrl) {
