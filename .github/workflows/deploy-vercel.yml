@@ -3,13 +3,6 @@ name: Deploy Web & Backend to Vercel
 on:
   push:
     branches: [ master ]
-    paths:
-      - 'frontend/**'
-      - 'backend/**'
-      - 'vercel.json'
-      - 'Dockerfile'
-      - 'render.yaml'
-      - '.github/workflows/deploy-vercel.yml'
   workflow_dispatch:
 
 concurrency:
@@ -86,7 +79,14 @@ jobs:
             echo "DEPLOY_URL=N/A" >> $GITHUB_ENV
           else
             echo "Deploying to Vercel with project configuration..."
+            if [ -z "$VERCEL_ORG_ID" ] && [ -n "$VERCEL_PROJECT_ID" ]; then
+              RESOLVED_ORG_ID=$(curl -fsSL -H "Authorization: Bearer $VERCEL_TOKEN" "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.accountId || '');" || true)
+              if [ -n "$RESOLVED_ORG_ID" ]; then
+                export VERCEL_ORG_ID="$RESOLVED_ORG_ID"
+              fi
+            fi
             cd frontend
+            node -e "const fs=require('fs'); const cfg=JSON.parse(fs.readFileSync('vercel.json','utf8')); delete cfg.outputDirectory; fs.writeFileSync('build/web/vercel.json', JSON.stringify(cfg, null, 2));"
             # Deploy production build directory
             DEPLOYMENT_URL=$(npx vercel deploy --prod --token="$VERCEL_TOKEN" --yes --cwd build/web)
             echo "DEPLOY_STATUS=Success" >> $GITHUB_ENV
