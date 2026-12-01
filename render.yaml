@@ -2,6 +2,7 @@ services:
   - type: web
     name: whisper-7a0e
     runtime: docker
+    branch: master
     rootDir: backend
     dockerfilePath: Dockerfile
     plan: free
@@ -9,29 +10,31 @@ services:
     envVars:
       - key: PORT
         value: 8085
+      # Configure database credentials in Render Dashboard Environment Variables
+      # Supports Neon (DATABASE_URL) or Supabase (SUPABASE_DB_URL / DATABASE_URL) independently
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false
       - key: DB_HOST
-        value: aws-0-ap-northeast-1.pooler.supabase.com
+        sync: false
       - key: DB_PORT
         value: 5432
       - key: DB_NAME
-        value: postgres
+        sync: false
       - key: DB_USER
-        value: postgres.vtxwvilrvtiklqmnbenh
+        sync: false
       - key: DB_PASSWORD
-        value: JtZfEtX4eX0c8vtJ
-      - key: DATABASE_URL
-        value: postgresql://postgres.vtxwvilrvtiklqmnbenh:JtZfEtX4eX0c8vtJ@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require
-      - key: SUPABASE_DB_URL
-        value: jdbc:postgresql://aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require
+        sync: false
       - key: CLOUDINARY_CLOUD_NAME
-        value: dltpal1gr
+        sync: false
       - key: CLOUDINARY_API_KEY
-        value: 868572831331282
+        sync: false
       - key: CLOUDINARY_API_SECRET
-        value: Fjv2tA2TvigvvNRbPNX1BDGiXrU
+        sync: false
       - key: CLOUDINARY_URL
-        value: cloudinary://868572831331282:Fjv2tA2TvigvvNRbPNX1BDGiXrU@dltpal1gr
+        sync: false
       - key: JWT_SECRET
-        value: NextGenChatSuperSecretKey2026SecureTokenGeneratorForProductionDeployment98765
+        sync: false
       - key: CORS_ORIGINS
         value: https://*.vercel.app,http://localhost:3000,http://localhost:8080,http://localhost:8085,*

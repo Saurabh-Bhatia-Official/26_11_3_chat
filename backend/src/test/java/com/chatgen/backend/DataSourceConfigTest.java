@@ -66,4 +66,87 @@ public class DataSourceConfigTest {
 
         assertEquals("postgres.vtxwvilrvtiklqmnbenh", resolved.username);
     }
+
+    @Test
+    @DisplayName("5. Neon postgresql:// URL connects directly to Neon without redirecting to Supabase or modifying username")
+    void testNeonPostgresUrlPreservedWithoutSupabaseRedirect() {
+        DataSourceConfig config = new DataSourceConfig();
+        ReflectionTestUtils.setField(config, "dbUrl",
+                "postgresql://neondb_owner:npg_secret123@ep-proud-pond-123456-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require");
+        ReflectionTestUtils.setField(config, "dbUser", "postgres.vtxwvilrvtiklqmnbenh");
+        ReflectionTestUtils.setField(config, "dbPassword", "fallback_password");
+        ReflectionTestUtils.setField(config, "dbHost", "aws-0-ap-northeast-1.pooler.supabase.com");
+
+        DataSourceConfig.ResolvedDataSourceConfig resolved = config.resolveConfig();
+
+        assertEquals(
+                "jdbc:postgresql://ep-proud-pond-123456-pooler.us-east-1.aws.neon.tech:5432/neondb?sslmode=require&channel_binding=require",
+                resolved.jdbcUrl
+        );
+        assertEquals("neondb_owner", resolved.username);
+        assertEquals("npg_secret123", resolved.password);
+        assertFalse(resolved.jdbcUrl.contains("supabase"));
+        assertFalse(resolved.username.contains("vtxwvilrvtiklqmnbenh"));
+    }
+
+    @Test
+    @DisplayName("6. Neon JDBC URL with separate credentials connects directly to Neon and adds sslmode=require")
+    void testNeonJdbcUrlWithSeparateCredentials() {
+        DataSourceConfig config = new DataSourceConfig();
+        ReflectionTestUtils.setField(config, "dbUrl",
+                "jdbc:postgresql://ep-shiny-meadow-999999.eu-central-1.aws.neon.tech:5432/whisper");
+        ReflectionTestUtils.setField(config, "dbUser", "whisper_user");
+        ReflectionTestUtils.setField(config, "dbPassword", "neon_pass");
+
+        DataSourceConfig.ResolvedDataSourceConfig resolved = config.resolveConfig();
+
+        assertEquals(
+                "jdbc:postgresql://ep-shiny-meadow-999999.eu-central-1.aws.neon.tech:5432/whisper?sslmode=require",
+                resolved.jdbcUrl
+        );
+        assertEquals("whisper_user", resolved.username);
+        assertEquals("neon_pass", resolved.password);
+    }
+
+    @Test
+    @DisplayName("7. Localhost PostgreSQL URL connects directly without forcing sslmode=require or altering username")
+    void testLocalhostUrlPreserved() {
+        DataSourceConfig config = new DataSourceConfig();
+        ReflectionTestUtils.setField(config, "dbUrl", "postgresql://postgres:localpass@localhost:5432/chatdb");
+
+        DataSourceConfig.ResolvedDataSourceConfig resolved = config.resolveConfig();
+
+        assertEquals("jdbc:postgresql://localhost:5432/chatdb", resolved.jdbcUrl);
+        assertEquals("postgres", resolved.username);
+        assertEquals("localpass", resolved.password);
+    }
+
+    @Test
+    @DisplayName("8. DATABASE_URL takes precedence when spring.datasource.url is blank")
+    void testDatabaseUrlFallbackWhenSpringUrlBlank() {
+        DataSourceConfig config = new DataSourceConfig();
+        ReflectionTestUtils.setField(config, "dbUrl", "");
+        ReflectionTestUtils.setField(config, "databaseUrl",
+                "postgresql://neondb_owner:pass456@ep-test-123.us-west-2.aws.neon.tech/neondb?sslmode=require");
+        ReflectionTestUtils.setField(config, "supabaseDbUrl",
+                "jdbc:postgresql://aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require");
+
+        DataSourceConfig.ResolvedDataSourceConfig resolved = config.resolveConfig();
+
+        assertTrue(resolved.jdbcUrl.contains("ep-test-123.us-west-2.aws.neon.tech"));
+        assertEquals("neondb_owner", resolved.username);
+        assertEquals("pass456", resolved.password);
+    }
+
+    @Test
+    @DisplayName("9. Missing all database settings fails explicitly instead of silently redirecting")
+    void testMissingDatabaseConfigThrowsException() {
+        DataSourceConfig config = new DataSourceConfig();
+        ReflectionTestUtils.setField(config, "dbUrl", "");
+        ReflectionTestUtils.setField(config, "databaseUrl", "");
+        ReflectionTestUtils.setField(config, "supabaseDbUrl", "");
+        ReflectionTestUtils.setField(config, "dbHost", "");
+
+        assertThrows(IllegalStateException.class, config::resolveConfig);
+    }
 }

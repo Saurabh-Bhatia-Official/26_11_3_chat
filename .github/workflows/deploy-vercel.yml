@@ -2,11 +2,13 @@ name: Deploy Web & Backend to Vercel
 
 on:
   push:
-    branches: [ main ]
+    branches: [ master ]
     paths:
       - 'frontend/**'
       - 'backend/**'
       - 'vercel.json'
+      - 'Dockerfile'
+      - 'render.yaml'
       - '.github/workflows/deploy-vercel.yml'
   workflow_dispatch:
 
@@ -135,7 +137,7 @@ jobs:
       - name: 🧪 Compile and Test Backend
         run: |
           cd backend
-          mvn -B clean compile test-compile
+          mvn -B clean test -Dtest=DataSourceConfigTest,CallControllerTest
 
       - name: 📦 Package Spring Boot Executable JAR
         run: |
@@ -171,6 +173,20 @@ jobs:
             echo "✅ Backend successfully deployed to: $DEPLOYMENT_URL"
           fi
 
+      - name: 🚀 Trigger Render Backend Deployment
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "ℹ️ RENDER_DEPLOY_HOOK_URL secret is not set. Render auto-deploys from master via GitHub integration."
+            echo "RENDER_DEPLOY_STATUS=Git Auto-Deploy (master)" >> $GITHUB_ENV
+          else
+            echo "Triggering Render backend deployment..."
+            curl -fsSL -X POST "$RENDER_DEPLOY_HOOK_URL"
+            echo "RENDER_DEPLOY_STATUS=Triggered ✅" >> $GITHUB_ENV
+            echo "✅ Render backend deployment triggered successfully."
+          fi
+
       - name: 📊 Report Backend Deployment Summary
         if: always()
         run: |
@@ -178,10 +194,12 @@ jobs:
           ## ⚙️ Backend Deployment Summary
           | Metric | Status |
           |---|---|
-          | **Workflow** | Deploy Backend to Vercel |
+          | **Workflow** | Deploy Backend |
+          | **Branch** | `${{ github.ref_name }}` |
           | **Java Version** | 21 (Temurin) |
-          | **Maven Build** | Succeeded ✅ |
+          | **Maven Build & Unit Tests** | Succeeded ✅ |
           | **Artifact Generated** | `backend/target/chat-backend-1.0.0.jar` |
-          | **Deployment Status** | ${{ env.BACKEND_DEPLOY_STATUS || 'Completed' }} |
+          | **Vercel Status** | ${{ env.BACKEND_DEPLOY_STATUS || 'Completed' }} |
+          | **Render Status** | ${{ env.RENDER_DEPLOY_STATUS || 'Git Auto-Deploy (master)' }} |
           | **Backend URL** | ${{ env.BACKEND_DEPLOY_URL || 'Artifact Generated' }} |
           EOF
