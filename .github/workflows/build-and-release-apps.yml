@@ -446,53 +446,83 @@ jobs:
 
       - name: 🏷️ Determine Release Tag & Version
         id: release_meta
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "${{ github.event.inputs.release_tag }}" ]; then
             TAG_NAME="${{ github.event.inputs.release_tag }}"
           else
-            DATE_STR=$(date +'%Y.%m.%d')
-            TAG_NAME="v${DATE_STR}-build.${{ github.run_number }}"
+            git fetch --tags --force || true
+            TAG_NAME=$(python3 - <<'PY'
+          import json, os, re, subprocess, sys, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          semver_re = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+          versions = []
+
+          # Detect previous semver releases from GitHub Releases
+          try:
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/releases?per_page=100",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "github-actions",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  releases = json.loads(resp.read().decode("utf-8"))
+              for rel in releases:
+                  if rel.get("draft"):
+                      continue
+                  m = semver_re.match((rel.get("tag_name") or "").strip())
+                  if m:
+                      versions.append(tuple(int(x) for x in m.groups()))
+          except Exception as e:
+              print(f"Warning: failed to query GitHub releases: {e}", file=sys.stderr)
+
+          # Fallback/collision check against existing git tags
+          existing_tags = set()
+          try:
+              out = subprocess.check_output(["git", "tag", "-l"], text=True)
+              for line in out.splitlines():
+                  t = line.strip()
+                  if t:
+                      existing_tags.add(t)
+                      m = semver_re.match(t)
+                      if m:
+                          versions.append(tuple(int(x) for x in m.groups()))
+          except Exception as e:
+              print(f"Warning: failed to read git tags: {e}", file=sys.stderr)
+
+          if versions:
+              major, minor, patch = max(versions)
+              patch += 1
+          else:
+              major, minor, patch = 0, 0, 1
+
+          while f"v{major}.{minor}.{patch}" in existing_tags:
+              patch += 1
+
+          print(f"v{major}.{minor}.{patch}")
+          PY
+            )
           fi
           echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
           echo "TAG_NAME=$TAG_NAME" >> $GITHUB_OUTPUT
           echo "Release tag: $TAG_NAME"
-
-      - name: 📝 Generate Release Notes
-        run: |
-          cat << 'EOF' > release_notes.md
-          # 🚀 Whisper Multi-Platform Release
-
-          Automated build and release generated from branch `${{ github.ref_name }}` (Commit `${{ github.sha }}`).
-
-          ### 📦 Downloadable Platform Packages
-
-          | Platform | Target Architecture | File | Format |
-          |:---|:---|:---|:---|
-          | 🤖 **Android** | Universal (ARM64 / ARMv7 / x86_64) | `whisper-android-release.apk` | APK Installer |
-          | 🤖 **Android (Google Play)** | App Bundle | `whisper-android-release.aab` | Google Play AAB |
-          | 🍎 **iOS** | Universal iOS Devices | `whisper-ios-release.ipa` | iOS Package |
-          | 🍎 **iOS Bundle** | Payload Archive | `whisper-ios-bundle.zip` | Zip Archive |
-          | 💻 **macOS** | Apple Silicon & Intel (Universal) | `whisper-macos-release.zip` | macOS App Bundle |
-          | 🪟 **Windows (Setup Wizard)** | Windows 10/11 x64 | `whisper-windows-setup.exe` | Next > Next GUI Installer (.exe) |
-          | 🪟 **Windows (Standalone)** | Windows 10/11 x64 | `whisper-windows-x64-release.zip` | Standalone Portable ZIP |
-          | 🐧 **Linux** | Linux x64 Desktop | `whisper-linux-x64-release.tar.gz` | Tarball Archive |
-
-          ### 🔐 Integrity & Verification (SHA-256)
-          Verify downloads using the attached `SHA256SUMS.txt`.
-
-          ---
-          *Automated multi-platform CI/CD pipeline powered by GitHub Actions.*
-          EOF
 
       - name: 🚀 Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: "Release ${{ env.TAG_NAME }}"
-          body_path: release_notes.md
           files: release_assets/*
           draft: false
           prerelease: false
+          generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
