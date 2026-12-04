@@ -1,0 +1,91 @@
+server:
+  port: ${PORT:8085}
+  address: 0.0.0.0
+  compression:
+    enabled: true
+    mime-types: application/json,application/xml,text/html,text/xml,text/plain,application/javascript,text/css
+    min-response-size: 1024
+  tomcat:
+    threads:
+      max: 40
+      min-spare: 4
+    accept-count: 100
+    connection-timeout: 20000
+    max-swallow-size: 55MB
+    max-http-form-post-size: 55MB
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+
+spring:
+  application:
+    name: chat-backend
+  config:
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: ${MAX_FILE_SIZE:50MB}
+      max-request-size: ${MAX_REQUEST_SIZE:55MB}
+      file-size-threshold: 2MB
+  mvc:
+    async:
+      request-timeout: 60000
+  datasource:
+    # Connects to Supabase Cloud PostgreSQL Database (Session/Transaction Pooler: IPv4 & IPv6 compatible)
+    url: ${SUPABASE_DB_URL:${DATABASE_URL:}}
+    username: ${DB_USER:}
+    password: ${DB_PASSWORD:}
+    driver-class-name: ${DB_DRIVER:org.postgresql.Driver}
+    hikari:
+      maximum-pool-size: ${DB_MAX_POOL_SIZE:10}
+      minimum-idle: ${DB_MIN_IDLE:2}
+      idle-timeout: 180000
+      connection-timeout: 15000
+      max-lifetime: 300000
+      keepalive-time: 60000
+  flyway:
+    enabled: ${FLYWAY_ENABLED:true}
+    baseline-on-migrate: true
+    baseline-version: 1
+    locations: classpath:db/migration
+    validate-on-migrate: true
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:validate}
+    show-sql: false
+    properties:
+      hibernate:
+        '[format_sql]': false
+        jdbc:
+          '[batch_size]': 25
+          lob:
+            '[non_contextual_creation]': true
+
+cloudinary:
+  cloud-name: ${CLOUDINARY_CLOUD_NAME:}
+  api-key: ${CLOUDINARY_API_KEY:}
+  api-secret: ${CLOUDINARY_API_SECRET:}
+  url: ${CLOUDINARY_URL:}
+
+app:
+  seed-demo-users: ${APP_SEED_DEMO_USERS:false}
+  jwt:
+    secret: ${JWT_SECRET:}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+  cors:
+    allowed-origins: ${CORS_ORIGINS:http://localhost:3000,http://localhost:8080,http://localhost:5000,http://localhost:8085,https://*.vercel.app}

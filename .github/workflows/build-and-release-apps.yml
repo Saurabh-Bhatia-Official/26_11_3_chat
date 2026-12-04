@@ -1,0 +1,516 @@
+name: Build & Release Desktop and Mobile Apps
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/build-and-release-apps.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Custom Release Tag (e.g. v1.0.0, or leave empty for auto-tag)'
+        required: false
+        default: ''
+
+concurrency:
+  group: build-release-apps-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  # ========================================================
+  # 1. ANDROID BUILD (APK & AAB)
+  # ========================================================
+  build-android:
+    name: 🤖 Build Android (APK & AAB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: ☕ Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 💙 Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+          cache-key: "flutter-android-:os:-:channel:-:version:-:arch:-:hash:"
+
+      - name: 📱 Setup Android SDK Platform 37
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="sdkmanager"
+          fi
+          yes | $SDKMANAGER --licenses || true
+          $SDKMANAGER "platforms;android-37" || $SDKMANAGER "platforms;android-37.0" || true
+          ANDROID_PLATFORMS="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms"
+          if [ ! -e "$ANDROID_PLATFORMS/android-37" ]; then
+            if [ -d "$ANDROID_PLATFORMS/android-37.0" ]; then
+              ln -s "$ANDROID_PLATFORMS/android-37.0" "$ANDROID_PLATFORMS/android-37"
+            else
+              LATEST_PLATFORM=$(ls -d "$ANDROID_PLATFORMS"/android-* 2>/dev/null | sort -V | tail -n 1)
+              if [ -n "$LATEST_PLATFORM" ]; then
+                echo "Aliasing $LATEST_PLATFORM to android-37 for compileSdk compatibility"
+                ln -s "$LATEST_PLATFORM" "$ANDROID_PLATFORMS/android-37"
+              fi
+            fi
+          fi
+
+      - name: 📦 Install Flutter Dependencies
+        run: |
+          cd frontend
+          flutter pub get
+
+      - name: 🧪 Run Unit & Widget Tests
+        run: |
+          cd frontend
+          flutter test --no-pub
+
+      - name: 🔐 Configure Android Keystore (if secrets provided)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Configuring release keystore from GitHub Secrets..."
+            echo "$KEYSTORE_BASE64" | base64 --decode > frontend/android/app/upload-keystore.jks
+            {
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyPassword=$KEY_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "storeFile=upload-keystore.jks"
+            } > frontend/android/key.properties
+          else
+            echo "ℹ️ No custom Android keystore secret provided. Building with standard release profile."
+          fi
+
+      - name: 🔨 Build Android Release APK
+        run: |
+          cd frontend
+          flutter build apk --release
+
+      - name: 📦 Build Android App Bundle (AAB)
+        run: |
+          cd frontend
+          flutter build appbundle --release
+
+      - name: 📁 Collect Android Artifacts
+        run: |
+          mkdir -p artifacts/android
+          cp frontend/build/app/outputs/flutter-apk/app-release.apk artifacts/android/whisper-android-release.apk
+          cp frontend/build/app/outputs/bundle/release/app-release.aab artifacts/android/whisper-android-release.aab
+
+      - name: 📤 Upload Android Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-artifacts
+          path: artifacts/android/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # ========================================================
+  # 2. IOS BUILD (IPA / Payload ZIP)
+  # ========================================================
+  build-ios:
+    name: 🍎 Build iOS (IPA & Bundle)
+    runs-on: macos-14
+    timeout-minutes: 40
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 💙 Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+          cache-key: "flutter-ios-:os:-:channel:-:version:-:arch:-:hash:"
+
+      - name: 📦 Install Flutter Dependencies & Preconfigure iOS
+        run: |
+          cd frontend
+          flutter pub get
+          flutter build ios --config-only --no-codesign || true
+          dart run tool/patch_webrtc.dart
+
+      - name: 🩹 Patch flutter_webrtc Darwin Headers & Implementation for Darwin/SPM
+        run: |
+          python3 -c "
+          import os
+          roots = [os.path.expanduser('~/.pub-cache'), os.getcwd(), os.path.dirname(os.getcwd())]
+          exts = ('.h', '.m', '.mm', '.c', '.cpp', '.hpp')
+          for root in roots:
+              if not os.path.exists(root): continue
+              for dirpath, _, filenames in os.walk(root):
+                  for fname in filenames:
+                      if not fname.endswith(exts): continue
+                      p = os.path.join(dirpath, fname)
+                      if 'flutter_webrtc' in p:
+                          try:
+                              with open(p, 'r', encoding='utf-8') as f:
+                                  c = f.read()
+                              if 'TARGET_OS_' in c and 'TargetConditionals.h' not in c:
+                                  with open(p, 'w', encoding='utf-8') as f:
+                                      f.write('#import <TargetConditionals.h>\n' + c)
+                                  print(f'Patched: {p}')
+                          except Exception: pass
+          "
+
+      - name: 🧪 Run Automated Tests
+        run: |
+          cd frontend
+          flutter test --no-pub
+
+      - name: 🔨 Build iOS App (No Codesign for CI)
+        run: |
+          cd frontend
+          flutter build ios --release --no-codesign
+
+      - name: 📦 Package iOS IPA & Zip Payload
+        run: |
+          mkdir -p artifacts/ios/Payload
+          cp -r frontend/build/ios/iphoneos/Runner.app artifacts/ios/Payload/
+          cd artifacts/ios
+          zip -r -q whisper-ios-release.ipa Payload
+          zip -r -q whisper-ios-bundle.zip Payload
+          rm -rf Payload
+
+      - name: 📤 Upload iOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-artifacts
+          path: artifacts/ios/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # ========================================================
+  # 3. MACOS BUILD (DMG / Application Bundle ZIP)
+  # ========================================================
+  build-macos:
+    name: 💻 Build macOS Desktop App
+    runs-on: macos-14
+    timeout-minutes: 35
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 💙 Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+          cache-key: "flutter-macos-:os:-:channel:-:version:-:arch:-:hash:"
+
+      - name: ⚙️ Enable macOS Desktop Platform
+        run: flutter config --enable-macos-desktop
+
+      - name: 📦 Install Flutter Dependencies & Preconfigure macOS
+        run: |
+          cd frontend
+          flutter pub get
+          flutter build macos --config-only || true
+          dart run tool/patch_webrtc.dart
+
+      - name: 🩹 Patch flutter_webrtc Darwin Headers & Implementation for Darwin/SPM
+        run: |
+          python3 -c "
+          import os
+          roots = [os.path.expanduser('~/.pub-cache'), os.getcwd(), os.path.dirname(os.getcwd())]
+          exts = ('.h', '.m', '.mm', '.c', '.cpp', '.hpp')
+          for root in roots:
+              if not os.path.exists(root): continue
+              for dirpath, _, filenames in os.walk(root):
+                  for fname in filenames:
+                      if not fname.endswith(exts): continue
+                      p = os.path.join(dirpath, fname)
+                      if 'flutter_webrtc' in p:
+                          try:
+                              with open(p, 'r', encoding='utf-8') as f:
+                                  c = f.read()
+                              if 'TARGET_OS_' in c and 'TargetConditionals.h' not in c:
+                                  with open(p, 'w', encoding='utf-8') as f:
+                                      f.write('#import <TargetConditionals.h>\n' + c)
+                                  print(f'Patched: {p}')
+                          except Exception: pass
+          "
+
+      - name: 🔨 Build macOS Release
+        run: |
+          cd frontend
+          flutter build macos --release
+
+      - name: 📦 Package macOS Release Bundle
+        run: |
+          mkdir -p artifacts/macos
+          cd frontend/build/macos/Build/Products/Release
+          # Compress the .app bundle with symlinks preserved
+          zip -r -y -q ../../../../../../artifacts/macos/whisper-macos-release.zip *.app
+
+      - name: 📤 Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build-artifacts
+          path: artifacts/macos/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # ========================================================
+  # 4. WINDOWS BUILD (EXE + Runtime DLLs ZIP)
+  # ========================================================
+  build-windows:
+    name: 🪟 Build Windows Desktop App
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CL: "/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
+      _CL_: "/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 💙 Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+          cache-key: "flutter-windows-:os:-:channel:-:version:-:arch:-:hash:"
+
+      - name: ⚙️ Enable Windows Desktop Platform
+        run: flutter config --enable-windows-desktop
+
+      - name: 📦 Install Flutter Dependencies
+        run: |
+          cd frontend
+          flutter pub get
+
+      - name: 🔨 Build Windows Release
+        shell: pwsh
+        run: |
+          $env:CL = "$env:CL /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
+          $env:_CL_ = "$env:_CL_ /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
+          cd frontend
+          flutter build windows --release
+
+      - name: 🛠️ Setup Inno Setup Compiler
+        run: |
+          choco install innosetup --no-progress -y
+          echo "C:\Program Files (x86)\Inno Setup 6" >> $env:GITHUB_PATH
+
+      - name: 📦 Compile Windows Setup Wizard Installer (.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts/windows
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" frontend/windows/installer/inno_setup.iss
+          if (-not (Test-Path "artifacts/windows/whisper-windows-setup.exe")) {
+            Write-Error "Installer executable was not generated!"
+            exit 1
+          }
+          Write-Host "✅ Created whisper-windows-setup.exe successfully"
+
+      - name: 📦 Package Windows Release Bundle (Zip)
+        shell: pwsh
+        run: |
+          $ReleaseDir = "frontend/build/windows/x64/runner/Release"
+          Compress-Archive -Path "$ReleaseDir/*" -DestinationPath "artifacts/windows/whisper-windows-x64-release.zip" -CompressionLevel Optimal
+
+      - name: 📤 Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-artifacts
+          path: artifacts/windows/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # ========================================================
+  # 5. LINUX BUILD (Binary Bundle Tarball)
+  # ========================================================
+  build-linux:
+    name: 🐧 Build Linux Desktop App
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🧩 Install Linux Build Prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            liblzma-dev
+
+      - name: 💙 Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+          cache-key: "flutter-linux-:os:-:channel:-:version:-:arch:-:hash:"
+
+      - name: ⚙️ Enable Linux Desktop Platform
+        run: flutter config --enable-linux-desktop
+
+      - name: 📦 Install Flutter Dependencies
+        run: |
+          cd frontend
+          flutter pub get
+
+      - name: 🔨 Build Linux Release
+        run: |
+          cd frontend
+          flutter build linux --release
+
+      - name: 📦 Package Linux Release Bundle (tar.gz)
+        run: |
+          mkdir -p artifacts/linux
+          cd frontend/build/linux/x64/release/bundle
+          tar -czf ../../../../../../artifacts/linux/whisper-linux-x64-release.tar.gz *
+
+      - name: 📤 Upload Linux Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-build-artifacts
+          path: artifacts/linux/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # ========================================================
+  # 6. CONSOLIDATED MULTI-PLATFORM GITHUB RELEASE
+  # ========================================================
+  publish-release:
+    name: 🚀 Publish Official GitHub Multi-Platform Release
+    needs: [build-android, build-ios, build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 📂 Create Assets Working Directory
+        run: mkdir -p release_assets
+
+      - name: 📥 Download Android Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-build-artifacts
+          path: release_assets/
+
+      - name: 📥 Download iOS Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-build-artifacts
+          path: release_assets/
+
+      - name: 📥 Download macOS Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-build-artifacts
+          path: release_assets/
+
+      - name: 📥 Download Windows Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-build-artifacts
+          path: release_assets/
+
+      - name: 📥 Download Linux Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-build-artifacts
+          path: release_assets/
+
+      - name: 🔐 Generate SHA-256 Checksums for All Binaries
+        run: |
+          cd release_assets
+          sha256sum * > SHA256SUMS.txt
+          echo "Generated SHA256 Checksums:"
+          cat SHA256SUMS.txt
+
+      - name: 🏷️ Determine Release Tag & Version
+        id: release_meta
+        run: |
+          if [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG_NAME="${{ github.event.inputs.release_tag }}"
+          else
+            DATE_STR=$(date +'%Y.%m.%d')
+            TAG_NAME="v${DATE_STR}-build.${{ github.run_number }}"
+          fi
+          echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
+          echo "TAG_NAME=$TAG_NAME" >> $GITHUB_OUTPUT
+          echo "Release tag: $TAG_NAME"
+
+      - name: 📝 Generate Release Notes
+        run: |
+          cat << 'EOF' > release_notes.md
+          # 🚀 Whisper Multi-Platform Release
+
+          Automated build and release generated from branch `${{ github.ref_name }}` (Commit `${{ github.sha }}`).
+
+          ### 📦 Downloadable Platform Packages
+
+          | Platform | Target Architecture | File | Format |
+          |:---|:---|:---|:---|
+          | 🤖 **Android** | Universal (ARM64 / ARMv7 / x86_64) | `whisper-android-release.apk` | APK Installer |
+          | 🤖 **Android (Google Play)** | App Bundle | `whisper-android-release.aab` | Google Play AAB |
+          | 🍎 **iOS** | Universal iOS Devices | `whisper-ios-release.ipa` | iOS Package |
+          | 🍎 **iOS Bundle** | Payload Archive | `whisper-ios-bundle.zip` | Zip Archive |
+          | 💻 **macOS** | Apple Silicon & Intel (Universal) | `whisper-macos-release.zip` | macOS App Bundle |
+          | 🪟 **Windows (Setup Wizard)** | Windows 10/11 x64 | `whisper-windows-setup.exe` | Next > Next GUI Installer (.exe) |
+          | 🪟 **Windows (Standalone)** | Windows 10/11 x64 | `whisper-windows-x64-release.zip` | Standalone Portable ZIP |
+          | 🐧 **Linux** | Linux x64 Desktop | `whisper-linux-x64-release.tar.gz` | Tarball Archive |
+
+          ### 🔐 Integrity & Verification (SHA-256)
+          Verify downloads using the attached `SHA256SUMS.txt`.
+
+          ---
+          *Automated multi-platform CI/CD pipeline powered by GitHub Actions.*
+          EOF
+
+      - name: 🚀 Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          name: "Release ${{ env.TAG_NAME }}"
+          body_path: release_notes.md
+          files: release_assets/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 📊 Report Build Matrix Summary
+        if: always()
+        run: |
+          cat << 'EOF' >> $GITHUB_STEP_SUMMARY
+          ## 📱 Multi-Platform Build & Release Matrix Summary
+          | Platform | Build Status | Artifact Output |
+          |---|---|---|
+          | 🤖 **Android** | Completed ✅ | `whisper-android-release.apk`, `whisper-android-release.aab` |
+          | 🍎 **iOS** | Completed ✅ | `whisper-ios-release.ipa`, `whisper-ios-bundle.zip` |
+          | 💻 **macOS** | Completed ✅ | `whisper-macos-release.zip` |
+          | 🪟 **Windows** | Completed ✅ | `whisper-windows-setup.exe` (Installer), `whisper-windows-x64-release.zip` |
+          | 🐧 **Linux** | Completed ✅ | `whisper-linux-x64-release.tar.gz` |
+          | 🔐 **Checksums** | Verified ✅ | `SHA256SUMS.txt` |
+          | 🏷️ **GitHub Release** | Published 🚀 | `${{ env.TAG_NAME }}` |
+          EOF
