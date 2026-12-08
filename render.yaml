@@ -1,0 +1,57 @@
+services:
+  - type: web
+    name: whisper-7a0e
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: Dockerfile
+    plan: free
+    healthCheckPath: /actuator/health/liveness
+    envVars:
+      - key: PORT
+        value: 8085
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: 5432
+      - key: DB_NAME
+        value: postgres
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false
+      - key: DB_MAX_POOL_SIZE
+        value: 5
+      - key: DB_MIN_IDLE
+        value: 1
+      - key: DB_CONNECTION_TIMEOUT_MS
+        value: 20000
+      - key: FLYWAY_ENABLED
+        value: true
+      - key: JPA_DDL_AUTO
+        value: validate
+      - key: APP_SEED_DEMO_USERS
+        value: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: CLOUDINARY_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: COTURN_HOST
+        sync: false
+      - key: COTURN_PORT
+        value: 3478
+      - key: COTURN_TLS_PORT
+        value: 5349
+      - key: COTURN_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://*.vercel.app,http://localhost:*,http://127.0.0.1:*
